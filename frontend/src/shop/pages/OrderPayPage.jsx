@@ -142,7 +142,7 @@ export default function OrderPayPage() {
         )}
         {error && <div className="alert alert-error"><Icon.alert /><span>{error}</span></div>}
 
-        <p className="summary-note">Send exactly this amount, in {currency} only. It is priced for this order and includes the {data.commissionPct}% deposit fee. Several payments add up. Anything sent after the time runs out, or above the amount, is refunded.</p>
+        <p className="summary-note">Send exactly this amount, in {currency} only. It is priced for this order and includes the {data.commissionPct/10}% deposit fee. Several payments add up. Anything sent after the time runs out, or above the amount, is refunded.</p>
         <p className="summary-note">
           {['BTC', 'LTC', 'DOGE'].includes(currency) ? 'Confirmed after 1 blockchain confirmation. This page checks every 30 seconds.'
             : currency === 'ETH' ? 'ETH payments are detected within a few minutes.'

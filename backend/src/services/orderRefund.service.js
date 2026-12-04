@@ -99,7 +99,16 @@ export const orderRefundService = {
     if (!req || !['pending', 'manual'].includes(req.status)) throw appError('This refund can no longer be rejected', 409);
     await prisma.$transaction(async (tx) => {
       const { count } = await tx.refundRequest.updateMany({ where: { id, status: req.status }, data: { status: 'rejected', decidedAt: new Date() } });
-      if (count) await balanceService.credit(tx, req.userId, req.currency, Number(req.amount));
+      if (!count) return;
+      await balanceService.credit(tx, req.userId, req.currency, Number(req.amount));
+      // The money stays with the customer: the order deposit it came from (left "partial"
+      // when the order expired) is now an ordinary credited deposit, swept like the others
+      if (req.depositId) {
+        await tx.deposit.updateMany({
+          where: { id: req.depositId, status: { in: ['partial', 'expired'] }, amountReceived: { gt: 0 } },
+          data:  { status: 'confirmed', confirmedAt: new Date() },
+        });
+      }
     });
     return { status: 'rejected' };
   },

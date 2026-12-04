@@ -195,7 +195,7 @@ export const walletService = {
         data: {
           frontendId: formatTxnId(), userId: deposit.userId, type: 'deposit', amount: netUsd, currency: deposit.currency,
           cryptoAmount: net, rate: price || null, status: 'confirmed',
-          note: note || `${delta} ${deposit.currency} received ${deposit.orderId ? 'for an order' : 'again on deposit #' + deposit.id}, ${pct}% deposit fee (${commission} ${deposit.currency})`,
+          note: note || `${delta} ${deposit.currency} received ${deposit.orderId ? 'for an order' : 'again on deposit #' + deposit.id}, ${pct/10}% deposit fee (${commission} ${deposit.currency})`,
         },
       });
       if (!deposit.transactionId) await tx.deposit.update({ where: { id: deposit.id }, data: { transactionId: t.id } });
