@@ -1,3 +1,6 @@
+import { useState, useEffect } from 'react'
+import { adminFetch } from '../../pages/admin/utils/api.js'
+
 // Shared by Settings → Crypto (admins) and the super admin panel.
 // The commission is deducted from each deposit when it is credited. Two separate
 // sweeps then collect the deposit addresses: the admin sweeps the customer-credited
@@ -27,6 +30,48 @@ export function PendingTiles({ pending, currencies, note }) {
           </div>
         )
       })}
+    </div>
+  )
+}
+
+// Speed selector for a sweep. Loads the live fee estimate for the currency/kind and shows
+// what each speed would cost now. `value` is 'fast' | 'medium' | 'slow'.
+const SPEED_LABELS = { fast: 'Fast (~10 min)', medium: 'Medium (~30 min)', slow: 'Slow (~1 h)' }
+
+export function FeeSpeedPicker({ currency, kind = 'shop', value, onChange }) {
+  const [est, setEst] = useState(null)
+  const base = kind === 'reserve' ? '/admin/superadmin/sweep' : '/admin/sweep'
+
+  useEffect(() => {
+    let alive = true
+    setEst(null)
+    adminFetch(`${base}/fee-estimate/${currency}?kind=${kind}`)
+      .then(d => { if (alive) setEst(d) })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [currency, kind, base])
+
+  const cost = s => {
+    const e = est?.estimate?.[s]
+    if (!e) return ''
+    return e.usd != null ? ` — ~$${e.usd.toFixed(2)} (${e.satPerVbyte} sat/vB)` : ` — ${e.satPerVbyte} sat/vB`
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <select className="admin-input" value={value} onChange={e => onChange(e.target.value)}
+              style={{ width: 240, padding: '4px 8px' }} aria-label="Sweep speed">
+        {['fast', 'medium', 'slow'].map(s => (
+          <option key={s} value={s}>{SPEED_LABELS[s]}{cost(s)}</option>
+        ))}
+      </select>
+      <span className="admin-text-muted" style={{ fontSize: '0.72rem' }}>
+        {est
+          ? (est.estimate[value]?.usd != null
+              ? `Network fee ~$${est.estimate[value].usd.toFixed(2)} (${est.estimate[value].sats.toLocaleString()} sats), taken from the swept amount.`
+              : `Fee rate ${est.estimate[value]?.satPerVbyte} sat/vB, taken from the swept amount.`)
+          : 'Loading network fees…'}
+      </span>
     </div>
   )
 }

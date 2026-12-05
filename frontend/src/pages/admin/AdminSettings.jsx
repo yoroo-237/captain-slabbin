@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import { adminFetch } from './utils/api.js'
 import { useApp } from '../../context/AppContext.jsx'
 import { isAdmin } from '../../utils/roles.js'
-import { PendingTiles, SweepResult, SweepLogTable } from '../../components/admin/SweepParts.jsx'
+import { PendingTiles, SweepResult, SweepLogTable, FeeSpeedPicker } from '../../components/admin/SweepParts.jsx'
 import PgpKeyField from '../../components/admin/PgpKeyField.jsx'
 
 // (the Telegram bots have their own page: Admin → Telegram bots)
@@ -57,6 +57,7 @@ export default function AdminSettings({ tabs = TABS, title = 'Settings', subtitl
   const [sweeping, setSweeping] = useState(null)          // currency being swept
   const [sweepResult, setSweepResult] = useState(null)
   const [sweepUsd, setSweepUsd] = useState('')            // amount to sweep in USD, '' = everything owed
+  const [sweepSpeed, setSweepSpeed] = useState('fast')    // network fee tier
 
   const loadSweepInfo = useCallback(() => {
     if (!canEdit) return
@@ -104,7 +105,8 @@ export default function AdminSettings({ tabs = TABS, title = 'Settings', subtitl
     setSweepResult(null)
     try {
       const url = currency === 'ETH' ? '/admin/eth/sweep' : `/admin/utxo/sweep/${currency}`
-      setSweepResult(await adminFetch(url, { method: 'POST', body: JSON.stringify(sweepUsd ? { usd: Number(sweepUsd) } : {}) }))
+      const body = { ...(sweepUsd ? { usd: Number(sweepUsd) } : {}), ...(currency !== 'ETH' ? { speed: sweepSpeed } : {}) }
+      setSweepResult(await adminFetch(url, { method: 'POST', body: JSON.stringify(body) }))
       setSweepUsd('')
       loadSweepInfo()
     } catch (e) {
@@ -405,6 +407,7 @@ export default function AdminSettings({ tabs = TABS, title = 'Settings', subtitl
                       </span>
                       <input className="admin-input" type="number" min="0.01" step="0.01" placeholder="USD, empty = all"
                         value={sweepUsd} onChange={e => setSweepUsd(e.target.value)} style={{ width: 140, padding: '4px 8px' }} aria-label="Amount to sweep in USD" />
+                      {id !== 'ETH' && <FeeSpeedPicker currency={id} kind="shop" value={sweepSpeed} onChange={setSweepSpeed} />}
                       <div className="admin-gap-actions">
                         <button type="button" className="admin-btn admin-btn-success admin-btn-sm" onClick={() => doSweep(id)}>Yes, sweep</button>
                         <button type="button" className="admin-btn admin-btn-secondary admin-btn-sm" onClick={() => setSweepConfirm(null)}>Cancel</button>

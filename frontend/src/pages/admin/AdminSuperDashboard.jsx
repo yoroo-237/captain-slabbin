@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { adminFetch } from './utils/api.js'
-import { COMMISSION_ADDR_KEY, PendingTiles, SweepResult, SweepLogTable } from '../../components/admin/SweepParts.jsx'
+import { COMMISSION_ADDR_KEY, PendingTiles, SweepResult, SweepLogTable, FeeSpeedPicker } from '../../components/admin/SweepParts.jsx'
 
 const CURRENCIES = [
   { id: 'BTC',  color: '#f7931a' },
@@ -137,6 +137,7 @@ export default function AdminSuperDashboard() {
   }
 
   const [sweepUsd, setSweepUsd] = useState('') // amount to sweep in USD, '' = everything owed
+  const [sweepSpeed, setSweepSpeed] = useState('fast') // network fee tier
 
   async function doSweep(currency) {
     setSweepConfirm(null)
@@ -144,7 +145,8 @@ export default function AdminSuperDashboard() {
     setSweepResult(null)
     try {
       const url = currency === 'ETH' ? '/admin/superadmin/eth/sweep' : `/admin/superadmin/utxo/sweep/${currency}`
-      setSweepResult(await adminFetch(url, { method: 'POST', body: JSON.stringify(sweepUsd ? { usd: Number(sweepUsd) } : {}) }))
+      const body = { ...(sweepUsd ? { usd: Number(sweepUsd) } : {}), ...(currency !== 'ETH' ? { speed: sweepSpeed } : {}) }
+      setSweepResult(await adminFetch(url, { method: 'POST', body: JSON.stringify(body) }))
       setSweepUsd('')
       loadLogs()
     } catch (e) {
@@ -235,6 +237,7 @@ export default function AdminSuperDashboard() {
                   </span>
                   <input className="admin-input" type="number" min="0.01" step="0.01" placeholder="USD, empty = all"
                         value={sweepUsd} onChange={e => setSweepUsd(e.target.value)} style={{ width: 140, padding: '4px 8px' }} aria-label="Amount to sweep in USD" />
+                  <FeeSpeedPicker currency={id} kind="reserve" value={sweepSpeed} onChange={setSweepSpeed} />
                   <div className="admin-gap-actions">
                     <button type="button" className="admin-btn admin-btn-success admin-btn-sm" onClick={() => doSweep(id)}>Yes, sweep</button>
                     <button type="button" className="admin-btn admin-btn-secondary admin-btn-sm" onClick={() => setSweepConfirm(null)}>Cancel</button>

@@ -352,6 +352,39 @@ export const cryptoService = {
   // opts.budget: at most this much (coins) in all, oldest deposits first; the last one may be
   //   swept in part (the rest stays owed). null = everything owed.
   // Returns one result per deposit; the caller records what was swept.
+  // Current network fee rates (sat/vB) per speed tier. BTC from mempool.space, LTC/DOGE from
+  // BlockCypher. Falls back to safe constants when the API is unreachable.
+  async feeRates(currency) {
+    const chain = CHAIN_MAP[currency];
+    const fallback = { BTC: { fast: 12, medium: 6, slow: 3 }, LTC: { fast: 12, medium: 6, slow: 2 }, DOGE: { fast: 2000, medium: 1500, slow: 1000 } }[currency] || { fast: 12, medium: 6, slow: 3 };
+    if (!chain) return fallback;
+    try {
+      if (currency === 'BTC') {
+        const { data } = await axios.get('https://mempool.space/api/v1/fees/recommended', { timeout: 8000 });
+        if (data?.fastestFee > 0) return {
+          fast:   Math.ceil(data.fastestFee),
+          medium: Math.ceil(data.halfHourFee || data.fastestFee),
+          slow:   Math.ceil(data.hourFee || data.economyFee || 1),
+        };
+      } else {
+        const { data } = await axios.get(`https://api.blockcypher.com/v1/${chain}?token=${env.blockcypherToken}`, { timeout: 8000 });
+        const k = v => Math.max(1, Math.ceil(v / 1000));
+        if (data?.high_fee_per_kb > 0) return {
+          fast:   k(data.high_fee_per_kb),
+          medium: k(data.medium_fee_per_kb || data.high_fee_per_kb),
+          slow:   k(data.low_fee_per_kb || data.medium_fee_per_kb || data.high_fee_per_kb),
+        };
+      }
+    } catch { /* fallback */ }
+    return fallback;
+  },
+
+  // Resolves a speed tier ('fast' | 'medium' | 'slow') to a sat/vB rate.
+  async feePerByteFor(currency, speed = 'fast') {
+    const rates = await this.feeRates(currency);
+    return rates[speed] || rates.fast;
+  },
+
   async sweepUtxoShare(kind, currency, destinationAddress, opts = {}) {
     const chain = CHAIN_MAP[currency];
     if (!chain) throw appError(`Unsupported currency: ${currency}`, 400);
@@ -372,13 +405,8 @@ export const cryptoService = {
       orderBy: { id: 'asc' },
     });
 
-    let feePerByte = { BTC: 10, LTC: 10, DOGE: 1000 }[currency]; // fallback sats/byte
-    try {
-      const { data: chainInfo } = await axios.get(
-        `https://api.blockcypher.com/v1/${chain}?token=${env.blockcypherToken}`
-      );
-      feePerByte = Math.ceil((chainInfo.low_fee_per_kb || feePerByte * 1000) / 1000);
-    } catch { /* use fallback */ }
+    // Fee rate (sat/vB) for the chosen speed. The old "low" tier left sweeps stuck for days.
+    const feePerByte = opts.feeRate > 0 ? Math.ceil(opts.feeRate) : await this.feePerByteFor(currency, opts.speed || 'fast');
 
     // P2PKH tx size: 10 (overhead) + inputs*148 + outputs*34
     const feeFor = (inputs, outputs) => feePerByte * (10 + inputs * 148 + outputs * 34);
@@ -632,11 +660,8 @@ export const cryptoService = {
     const dust = DUST_SATS[currency];
     const { child, address } = await this.depositKey(currency, dep);
 
-    let feePerByte = { BTC: 10, LTC: 10, DOGE: 1000 }[currency];
-    try {
-      const { data: info } = await axios.get(`https://api.blockcypher.com/v1/${chain}?token=${env.blockcypherToken}`);
-      feePerByte = Math.ceil((info.low_fee_per_kb || feePerByte * 1000) / 1000);
-    } catch { /* fallback */ }
+    // Refunds use the fast rate so they don't sit unconfirmed
+    const feePerByte = await this.feePerByteFor(currency, 'fast');
     const feeFor = (inputs, outputs) => feePerByte * (10 + inputs * 148 + outputs * 34);
 
     const { data } = await axios.get(`https://api.blockcypher.com/v1/${chain}/addrs/${address}?unspentOnly=true&token=${env.blockcypherToken}`);

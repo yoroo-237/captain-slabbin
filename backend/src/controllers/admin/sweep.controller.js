@@ -191,12 +191,15 @@ const refresh = async dep => {
   return prisma.deposit.findUniqueOrThrow({ where: { id: dep.id } });
 };
 
+const SWEEP_SPEEDS = ['fast', 'medium', 'slow'];
+
 async function sweepAs(kind, currency, req) {
   const destination = await getDestination(kind, currency);
   const budget = await budgetFor(currency, req.body?.usd);
+  const speed = SWEEP_SPEEDS.includes(req.body?.speed) ? req.body.speed : 'fast';
   const results = await withLock(currency, async () => {
     const creditedFirst = currency === 'XMR' ? 0 : await creditUnvalidated(currency);
-    const opts = { refresh, budget: budget?.coins ?? null };
+    const opts = { refresh, budget: budget?.coins ?? null, speed };
     const list = currency === 'ETH'
       ? await cryptoService.sweepEthShare(kind, destination, opts)
       : await cryptoService.sweepUtxoShare(kind, currency, destination, opts);
@@ -284,6 +287,26 @@ export const sweepController = {
 
   async shopPending(req, res) {
     res.json(ok({ pending: await ownShop(req, 'shop', () => pendingTotals('shop')) }));
+  },
+
+  // Network fee rates per speed and an estimate of what a sweep would cost now, so the
+  // admin can pick a speed knowing the price. Each pending deposit address is one transaction.
+  async feeEstimate(req, res) {
+    const currency = req.params.currency?.toUpperCase();
+    if (!UTXO_CURRENCIES.includes(currency)) throw appError('Unsupported currency', 400);
+    const kind = req.query.kind === 'reserve' ? 'reserve' : 'shop';
+    const [rates, price, pend] = await Promise.all([
+      cryptoService.feeRates(currency),
+      getCachedUsdPrice(currency).catch(() => null),
+      ownShop(req, kind, () => pendingTotals(kind)),
+    ]);
+    const deposits = pend.find(p => p.currency === currency)?.deposits || 0;
+    const vbytes = 226; // P2PKH, 1 input + 2 outputs (overhead + 148 + 2*34) — a typical sweep
+    const estimate = Object.fromEntries(SWEEP_SPEEDS.map(s => {
+      const sats = rates[s] * vbytes * Math.max(1, deposits);
+      return [s, { satPerVbyte: rates[s], sats, coin: sats / 1e8, usd: price ? Math.round(sats / 1e8 * price * 100) / 100 : null }];
+    }));
+    res.json(ok({ currency, kind, deposits, vbytes, price, rates, estimate }));
   },
 
   // ─── Super admin: deposit commissions ────────────────────────────────────────

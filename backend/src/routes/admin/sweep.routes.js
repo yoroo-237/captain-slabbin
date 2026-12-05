@@ -10,6 +10,8 @@ const r = Router();
 r.post('/eth/sweep',              requireAdmin, c.sweepEth);
 r.post('/utxo/sweep/:currency',   requireAdmin, c.sweepUtxo);
 r.get('/sweep/pending',           requireAdmin, c.shopPending);
+r.get('/sweep/fee-estimate/:currency',            requireAdmin, c.feeEstimate);
+r.get('/superadmin/sweep/fee-estimate/:currency', requireSuperAdmin, c.feeEstimate);
 r.get('/sweep/logs',              requireAdmin, c.listLogs);
 
 // ─── Super admin — deposit commissions / reserve fund ─────────────────────────
