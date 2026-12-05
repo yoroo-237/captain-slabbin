@@ -331,6 +331,8 @@ model SweepLog {
   commissionTxHash  String?
   addressCount      Int      @default(0)
   triggeredBy       Int?
+  cancelledAt       DateTime? // stuck sweep cancelled (replaced, funds back on the deposit address)
+  cancelTxHash      String?
   createdAt         DateTime @default(now())
 
   triggeredByUser User? @relation(fields: [triggeredBy], references: [id], onDelete: SetNull)

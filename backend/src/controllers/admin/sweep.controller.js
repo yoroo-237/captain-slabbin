@@ -297,6 +297,38 @@ export const sweepController = {
     res.json(ok(await sweep('reserve', 'ETH', req)));
   },
 
+  // Super admin: cancels a sweep still unconfirmed on the blockchain (BTC/LTC/DOGE). The
+  // replacement sends the funds back to the deposit address with a high fee, and the deposit's
+  // share is owed again: a new sweep takes it once the replacement is confirmed.
+  async cancelSweep(req, res) {
+    const id = parseInt(req.params.id, 10);
+    const result = await ownShop(req, 'shop', async () => {
+      const log = await prisma.sweepLog.findUnique({ where: { id } });
+      if (!log) throw appError('Sweep not found', 404);
+      if (log.cancelledAt) throw appError('This sweep is already cancelled', 409);
+      if (!UTXO_CURRENCIES.includes(log.currency)) throw appError('Only BTC, LTC and DOGE sweeps can be cancelled', 400);
+      const hash = log.kind === 'reserve' ? log.commissionTxHash : log.mainTxHash;
+      if (!hash) throw appError('This sweep has no transaction', 409);
+
+      return withLock(log.currency, async () => {
+        const r = await cryptoService.cancelUtxoTx(log.currency, hash);
+        // What left the deposit's share with this sweep (amount sent + old fee) is owed again
+        const taken = Number(log.kind === 'reserve' ? log.commissionAmount : log.mainAmount) + Number(r.oldFee);
+        const [atF, txF, amtF] = log.kind === 'reserve'
+          ? ['reserveSweptAt', 'reserveSweepTx', 'reserveSweptAmount']
+          : ['shopSweptAt', 'shopSweepTx', 'shopSweptAmount'];
+        const deps = await prisma.deposit.findMany({ where: { [txF]: hash } });
+        for (const d of deps) {
+          const left = Math.max(0, Math.round((Number(d[amtF]) - taken) * 1e8) / 1e8);
+          await prisma.deposit.update({ where: { id: d.id }, data: { [atF]: null, [txF]: null, [amtF]: left } });
+        }
+        await prisma.sweepLog.update({ where: { id }, data: { cancelledAt: new Date(), cancelTxHash: r.txHash } });
+        return { ...r, currency: log.currency, deposits: deps.length };
+      });
+    });
+    res.json(ok(result));
+  },
+
   async reservePending(req, res) {
     const [pending, collected] = await Promise.all([
       pendingTotals('reserve'),

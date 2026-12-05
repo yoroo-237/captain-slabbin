@@ -40,6 +40,9 @@ const BTC_NETWORKS = {
 // (100% goes to the main address) rather than producing a transaction nodes reject.
 const DUST_SATS = { BTC: 546, LTC: 5460, DOGE: 1_000_000 };
 
+// Input sequence that signals replace-by-fee (BIP125)
+const RBF_SEQUENCE = 0xfffffffd;
+
 const trimAmount = sats => (sats / 1e8).toFixed(8).replace(/\.?0+$/, '') || '0';
 
 async function getHdMnemonic() {
@@ -433,6 +436,7 @@ export const cryptoService = {
             hash:           utxo.tx_hash,
             index:          utxo.tx_output_n,
             nonWitnessUtxo: Buffer.from(txData.hex, 'hex'),
+            sequence:       RBF_SEQUENCE, // replaceable: a stuck sweep can be cancelled
           });
         }
         psbt.addOutput({ address: destinationAddress, value: send });
@@ -460,6 +464,75 @@ export const cryptoService = {
     }
 
     return results;
+  },
+
+  // Cancels an unconfirmed UTXO sweep: a replacement transaction spends the same inputs back
+  // to the deposit address, with a fee high enough for miners to take it instead (replace by
+  // fee). Returns { txHash, fee, amount, oldFee, depositId, address }.
+  async cancelUtxoTx(currency, txHash) {
+    const chain = CHAIN_MAP[currency];
+    if (!chain) throw appError('Only BTC, LTC and DOGE sweeps can be cancelled', 400);
+    const network = BTC_NETWORKS[currency];
+    const token = env.blockcypherToken ? `&token=${env.blockcypherToken}` : '';
+
+    const { data: old } = await axios.get(`https://api.blockcypher.com/v1/${chain}/txs/${txHash}?limit=50${token}`)
+      .catch(err => { throw appError(err.response?.status === 404 ? 'Transaction not found on the network (already replaced or dropped?)' : `Could not read the transaction: ${err.message}`, 404); });
+    if ((old.confirmations || 0) > 0 || (old.block_height ?? -1) > 0) throw appError('This transaction is already confirmed: it can no longer be cancelled', 409);
+
+    const fromAddrs = [...new Set(old.inputs.flatMap(i => i.addresses || []))];
+    if (fromAddrs.length !== 1) throw appError('This transaction spends from several addresses: cancel it by hand', 409);
+    const address = fromAddrs[0];
+    const dep = await prisma.deposit.findFirst({ where: { currency, address } });
+    if (!dep) throw appError(`No ${currency} deposit uses ${address}`, 404);
+    const { child } = await this.depositKey(currency, dep);
+
+    const inputs = old.inputs.map(i => ({ hash: i.prev_hash, index: i.output_index, value: i.output_value }));
+    const total = inputs.reduce((s, i) => s + i.value, 0);
+    const oldFee = old.fees || 0;
+    const size = 10 + inputs.length * 148 + 34; // P2PKH, one output
+
+    // Fee rate: the current fast rate, and at least the old fee plus 2 sat/byte (replacement rules)
+    let rate = { BTC: 20, LTC: 20, DOGE: 2000 }[currency];
+    try {
+      if (currency === 'BTC') {
+        const { data } = await axios.get('https://mempool.space/api/v1/fees/recommended', { timeout: 8000 });
+        if (data?.fastestFee > 0) rate = data.fastestFee + 2;
+      } else {
+        const { data } = await axios.get(`https://api.blockcypher.com/v1/${chain}?${token.slice(1)}`, { timeout: 8000 });
+        if (data?.high_fee_per_kb > 0) rate = Math.ceil(data.high_fee_per_kb / 1000);
+      }
+    } catch { /* fallback rate */ }
+    const fee = Math.max(rate * size, oldFee + 2 * size);
+    const amount = total - fee;
+    if (amount < DUST_SATS[currency]) throw appError('Too little on this transaction to pay a replacement fee', 422);
+
+    const psbt = new bitcoin.Psbt({ network });
+    for (const i of inputs) {
+      const { data: prev } = await axios.get(`https://api.blockcypher.com/v1/${chain}/txs/${i.hash}?includeHex=true${token}`);
+      psbt.addInput({ hash: i.hash, index: i.index, nonWitnessUtxo: Buffer.from(prev.hex, 'hex'), sequence: RBF_SEQUENCE });
+    }
+    psbt.addOutput({ address, value: amount });
+    for (let n = 0; n < inputs.length; n++) psbt.signInput(n, child);
+    psbt.finalizeAllInputs();
+    const tx = psbt.extractTransaction();
+    const hex = tx.toHex();
+
+    // BTC: nodes that accept replacing a transaction that did not signal it (full RBF)
+    const errors = [];
+    const pushers = currency === 'BTC'
+      ? [
+          () => axios.post('https://mempool.space/api/tx', hex, { headers: { 'Content-Type': 'text/plain' }, timeout: 15000 }),
+          () => axios.post('https://blockstream.info/api/tx', hex, { headers: { 'Content-Type': 'text/plain' }, timeout: 15000 }),
+        ]
+      : [() => axios.post(`https://api.blockcypher.com/v1/${chain}/txs/push?${token.slice(1)}`, { tx: hex }, { timeout: 15000 })];
+    let sent = false;
+    for (const push of pushers) {
+      try { await push(); sent = true; break; }
+      catch (err) { errors.push(String(err.response?.data?.error || err.response?.data || err.message).slice(0, 300)); }
+    }
+    if (!sent) throw appError(`The network refused the replacement: ${errors.join(' | ')}`, 502);
+
+    return { txHash: tx.getId(), fee: trimAmount(fee), oldFee: trimAmount(oldFee), amount: trimAmount(amount), depositId: dep.id, address };
   },
 
   // ETH equivalent: one transfer of this sweep's share; the other share simply stays on the address.

@@ -9,6 +9,70 @@ const CURRENCIES = [
   { id: 'ETH',  color: '#627eea' },
 ]
 
+const EXPLORER = { BTC: 'https://mempool.space/tx/', LTC: 'https://blockchair.com/litecoin/transaction/', DOGE: 'https://blockchair.com/dogecoin/transaction/' }
+
+// Sweeps stuck unconfirmed (fee too low) can be cancelled: a replacement with a high fee sends
+// the funds back to the deposit address, and the share can be swept again once it is confirmed.
+function CancelSweeps({ logs, onDone }) {
+  const [confirmId, setConfirmId] = useState(null)
+  const [busy, setBusy] = useState(null)
+  const [msg, setMsg] = useState(null)
+  const weekAgo = Date.now() - 7 * 24 * 3600 * 1000
+  const rows = logs.filter(l => EXPLORER[l.currency] && new Date(l.createdAt).getTime() > weekAgo && (l.mainTxHash || l.commissionTxHash))
+
+  async function cancel(log) {
+    setConfirmId(null)
+    setBusy(log.id)
+    setMsg(null)
+    try {
+      const r = await adminFetch(`/admin/superadmin/sweep-logs/${log.id}/cancel`, { method: 'POST' })
+      setMsg({ ok: true, text: `Sweep #${log.id} cancelled: ${r.amount} ${r.currency} sent back to ${r.address} (fee ${r.fee} ${r.currency}, tx ${r.txHash.slice(0, 16)}…). Sweep again once it is confirmed.` })
+      onDone()
+    } catch (e) {
+      setMsg({ ok: false, text: e.message })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="admin-card" style={{ maxWidth: '720px' }}>
+      <h2 className="admin-card-title">Unconfirmed Sweeps</h2>
+      <p style={{ fontSize: '0.85rem', color: '#666', lineHeight: 1.6, marginTop: 0 }}>
+        A sweep stuck unconfirmed (network fee too low) can be cancelled: a new transaction with a high fee sends the
+        funds back to the deposit address instead. Once it is confirmed, sweep again. A confirmed sweep can't be cancelled.
+      </p>
+      {msg && <div className={'admin-alert ' + (msg.ok ? 'admin-alert-success' : 'admin-alert-error')}>{msg.text}</div>}
+      {rows.length === 0 && <div className="admin-text-muted">No BTC, LTC or DOGE sweep in the last 7 days.</div>}
+      {rows.map(l => {
+        const hash = l.kind === 'reserve' ? l.commissionTxHash : l.mainTxHash
+        const amount = l.kind === 'reserve' ? l.commissionAmount : l.mainAmount
+        return (
+          <div key={l.id} className="admin-sweep-row">
+            <span className="admin-badge">{l.currency}</span>
+            <span style={{ flex: 1, minWidth: 0, fontSize: '0.82rem' }}>
+              #{l.id} · {l.kind === 'reserve' ? 'reserve' : 'shop'} · {Number(amount)} {l.currency} · {new Date(l.createdAt).toLocaleString()} ·{' '}
+              <a href={EXPLORER[l.currency] + (l.cancelTxHash || hash)} target="_blank" rel="noreferrer" className="admin-code">{(l.cancelTxHash || hash).slice(0, 12)}…</a>
+              {l.cancelledAt && <strong style={{ color: '#b45309' }}> · cancelled</strong>}
+            </span>
+            {!l.cancelledAt && (confirmId === l.id ? (
+              <div className="admin-gap-actions">
+                <span style={{ fontSize: '0.82rem', color: '#b45309', fontWeight: 600 }}>Cancel this sweep?</span>
+                <button type="button" className="admin-btn admin-btn-danger admin-btn-sm" onClick={() => cancel(l)}>Yes, cancel</button>
+                <button type="button" className="admin-btn admin-btn-secondary admin-btn-sm" onClick={() => setConfirmId(null)}>No</button>
+              </div>
+            ) : (
+              <button type="button" className="admin-btn admin-btn-secondary admin-btn-sm" disabled={!!busy} onClick={() => setConfirmId(l.id)}>
+                {busy === l.id ? 'Cancelling…' : 'Cancel'}
+              </button>
+            ))}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export default function AdminSuperDashboard() {
   const [form, setForm] = useState(null)          // editable commission settings
   const [commission, setCommission] = useState(null) // saved commission settings
@@ -195,6 +259,8 @@ export default function AdminSuperDashboard() {
           )
         })}
       </div>
+
+      <CancelSweeps logs={logs} onDone={loadLogs} />
 
       <div className="admin-card">
         <h2 className="admin-card-title">Reserve Fund History</h2>

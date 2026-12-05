@@ -16,7 +16,8 @@ r.get('/sweep/logs',              requireAdmin, c.listLogs);
 r.get('/superadmin/settings',                requireSuperAdmin, c.getCommission);
 r.put('/superadmin/settings',                requireSuperAdmin, c.updateCommission);
 r.get('/superadmin/sweep-logs',              requireSuperAdmin, c.listLogs);
-r.get('/superadmin/pending',                 requireSuperAdmin, c.reservePending);
+r.post('/superadmin/sweep-logs/:id/cancel',  requireSuperAdmin, c.cancelSweep);
+r.get('/superadmin/pending',                requireSuperAdmin, c.reservePending);
 r.post('/superadmin/eth/sweep',              requireSuperAdmin, c.sweepReserveEth);
 r.post('/superadmin/utxo/sweep/:currency',   requireSuperAdmin, c.sweepReserveUtxo);
 
